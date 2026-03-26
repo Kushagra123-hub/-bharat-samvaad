@@ -1,0 +1,200 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Document ID: {userId}
+    // Fields:
+    //   - uid: string (required)
+    //   - name: string (required)
+    //   - email: string (optional)
+    //   - photoUrl: string (optional)
+    //   - updatedAt: timestamp (required)
+    //
+    // Collection: users/{userId}/contacts
+    // Document ID: auto-generated
+    // Fields:
+    //   - name: string (required)
+    //   - number: string (required)
+    //   - chatId: string (required)
+    //
+    // Collection: chats
+    // Document ID: {chatId}
+    // Fields:
+    //   - id: string (required)
+    //   - type: string (required, 'private' or 'group')
+    //   - name: string (required)
+    //   - members: list (required, contains user UIDs)
+    //   - admins: list (required, contains admin UIDs)
+    //   - icon: string (optional)
+    //   - createdBy: string (required)
+    //   - updatedAt: timestamp (required)
+    //
+    // Collection: chats/{chatId}/messages
+    // Document ID: auto-generated
+    // Fields:
+    //   - chatId: string (required)
+    //   - sender: string (required)
+    //   - senderUid: string (required)
+    //   - text: string (optional)
+    //   - sticker: string (optional)
+    //   - reactions: map (optional)
+    //   - timestamp: timestamp (required)
+    //
+    // Collection: subscriptions
+    // Document ID: {userId}
+    // Fields:
+    //   - userId: string (required)
+    //   - endpoint: string (required)
+    //   - keys: map (required)
+    //   - updatedAt: timestamp (required)
+    //
+    // Collection: statuses
+    // Document ID: auto-generated
+    // Fields:
+    //   - userId: string (required)
+    //   - userName: string (required)
+    //   - userPhoto: string (optional)
+    //   - imageUrl: string (optional)
+    //   - text: string (optional)
+    //   - timestamp: timestamp (required)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() &&
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' ||
+          (request.auth.token.email == "mamta.bisht09@gmail.com" && request.auth.token.email_verified == true));
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isMember(chatId) {
+      return isAuthenticated() && 
+             exists(/databases/$(database)/documents/chats/$(chatId)) &&
+             (request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.members);
+    }
+
+    function isGroupAdmin(chatId) {
+      return isAuthenticated() && 
+             exists(/databases/$(database)/documents/chats/$(chatId)) &&
+             (request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.admins);
+    }
+
+    function isChatMember(chatData) {
+      return isAuthenticated() && (request.auth.uid in chatData.members);
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'name', 'updatedAt']) &&
+             data.uid == request.auth.uid &&
+             data.name is string && data.name.size() > 0 && data.name.size() < 100 &&
+             (data.get('email', '') is string) &&
+             (data.get('photoUrl', '') is string);
+    }
+
+    function isValidContact(data) {
+      return data.keys().hasAll(['name', 'number', 'chatId']) &&
+             data.name is string && data.name.size() > 0 && data.name.size() < 100 &&
+             data.number is string && data.number.size() > 0 && data.number.size() < 20 &&
+             data.chatId is string;
+    }
+
+    function isValidChat(data) {
+      return data.keys().hasAll(['id', 'type', 'name', 'members', 'admins', 'createdBy', 'updatedAt']) &&
+             data.type in ['private', 'group'] &&
+             data.members is list && data.members.size() >= 1 &&
+             data.admins is list && data.admins.size() >= 1 &&
+             data.createdBy is string &&
+             (request.auth.uid in data.members || isAdmin());
+    }
+
+    function isValidMessage(data) {
+      return data.keys().hasAll(['chatId', 'sender', 'senderUid', 'timestamp']) &&
+             data.senderUid == request.auth.uid &&
+             data.chatId is string &&
+             data.sender is string &&
+             (data.get('text', '') is string && data.get('text', '').size() < 5000 || 
+              data.get('sticker', '') is string ||
+              data.get('fileUrl', '') is string ||
+              data.get('voiceUrl', '') is string);
+    }
+
+    function isValidSubscription(data) {
+      return data.keys().hasAll(['userId', 'endpoint', 'keys', 'updatedAt']) &&
+             data.userId == request.auth.uid;
+    }
+
+    function isValidStatus(data) {
+      return data.keys().hasAll(['userId', 'userName', 'timestamp']) &&
+             data.userId == request.auth.uid &&
+             data.userName is string &&
+             (data.get('text', '') is string && data.get('text', '').size() < 1000 ||
+              data.get('imageUrl', '') is string ||
+              data.get('userPhoto', '') is string);
+    }
+
+    // ===============================================================
+    // Rules
+    // ===============================================================
+
+    match /users/{userId} {
+      allow read: if isAuthenticated();
+      allow create, update: if (isOwner(userId) || isAdmin()) && isValidUser(request.resource.data);
+      
+      match /contacts/{contactId} {
+        allow read, write: if isOwner(userId) || isAdmin();
+      }
+    }
+
+    match /chats/{chatId} {
+      allow read: if isChatMember(resource.data) || isAdmin();
+      allow create: if isAuthenticated() && isValidChat(request.resource.data);
+      allow update: if (isGroupAdmin(chatId) || isAdmin()) && isValidChat(request.resource.data);
+      allow delete: if (isGroupAdmin(chatId) || isAdmin());
+
+      match /messages/{messageId} {
+        allow read: if isMember(chatId) || isAdmin();
+        allow create: if (isMember(chatId) || isAdmin()) && isValidMessage(request.resource.data);
+        allow update: if (isMember(chatId) || isAdmin()) && (
+          // Allow reactions, deletedFor, and isDeletedForEveryone update
+          request.resource.data.diff(resource.data).affectedKeys().hasAny(['reactions', 'deletedFor', 'isDeletedForEveryone'])
+        );
+        allow delete: if (isMember(chatId) || isAdmin()) && (resource.data.senderUid == request.auth.uid || isAdmin());
+      }
+    }
+
+    match /subscriptions/{userId} {
+      allow read, write: if isOwner(userId) && isValidSubscription(request.resource.data);
+    }
+
+    match /statuses/{statusId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidStatus(request.resource.data);
+      allow delete: if isAuthenticated() && (resource.data.userId == request.auth.uid || isAdmin());
+    }
+
+    match /invites/{inviteId} {
+      allow read: if isAuthenticated() && (resource.data.targetUid == request.auth.uid || resource.data.senderUid == request.auth.uid || isAdmin());
+      allow create: if isAuthenticated() && request.resource.data.senderUid == request.auth.uid;
+      allow update, delete: if isAuthenticated() && (resource.data.targetUid == request.auth.uid || resource.data.senderUid == request.auth.uid || isAdmin());
+    }
+    
+    match /test/connection {
+      allow read: if true;
+    }
+  }
+}

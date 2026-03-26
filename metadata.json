@@ -1,0 +1,5 @@
+{
+  "name": "Bharat Samvaad",
+  "description": "A simple full-stack messaging app with contact management and group chats.",
+  "requestFramePermissions": ["camera", "microphone", "geolocation", "notifications"]
+}
